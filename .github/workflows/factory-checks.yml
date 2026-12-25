@@ -1,0 +1,85 @@
+# Written by the open-source factory (npm run review / verify): never part of a PR.
+name: factory-checks
+on:
+  push:
+    branches: ['factory-checks/**']
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 215
+    env:
+      FC_BASE: 4005df68b1f10c6391ca2d3522422b5cb35a25ba
+      FC_BASE_BRANCH: "main"
+      FC_BODY: "Rml4ZXMgIzQwMS4KCldoZW4gdHdvIGZpbGVzIGhhZCB0aGUgc2FtZSB0cmFjayBudW1iZXIgYW5kIHRpdGxlLCBzYXZpbmcgdGhlIHByZXZpZXcgY291bGQgYXNzaWduIGJvdGggdG8gdGhlIHNhbWUgaXRlbS4gSSBjaGFuZ2VkIHRoZSBtYXBwZXIgdG8gbWF0Y2ggaXRlbXMgYnkgZmlsZSBwYXRoIHdoZW4gbG9hZGluZyBhbmQgc2F2aW5nIHByZXZpZXdzLiBUaGlzIGtlZXBzIHVudGFnZ2VkIGZpbGVzIHNlcGFyYXRlIHRvbywgYW5kIGxldHMgcHJldmlld3MgbWlncmF0ZWQgZnJvbSAxLnggc2hhcmUgdGhlIHNhbWUgaXRlbXMgYmVmb3JlIGltcG9ydCBjaGFuZ2VzIHRoZWlyIHBhdGhzLgoKSWYgYSBwcmV2aWV3IGFscmVhZHkgbG9zdCB0cmFja3MsIHJlcnVuIGl0IGJlZm9yZSBpbXBvcnRpbmcuCgpBdXRvbWF0ZWQgcHJldmlldyBhbmQgaW1wb3J0IHJ1bnMgY292ZXJlZCBhIHR3by1kaXNjIGFsYnVtLCB1bnRhZ2dlZCBmaWxlcywgaWRlbnRpY2FsIHRhZ3Mgb24gdGhlIHNhbWUgZGlzYywgbWlncmF0ZWQgc2Vzc2lvbnMgYW5kIHVuZG8uIEFsbCBmaWxlcyB3ZXJlIGltcG9ydGVkLiBUaGUgMTkgbWFwcGVyIHRlc3RzLCBteXB5IGFuZCBSdWZmIGFsc28gcGFzc2VkLg=="
+      NX_DAEMON: 'false'
+    steps:
+      - name: machine
+        run: df -h / || true; nproc; free -g || true
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: the tree to verify
+        run: |
+          git checkout --detach HEAD^
+          git update-ref "refs/remotes/origin/$FC_BASE_BRANCH" "$FC_BASE"
+          git symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$FC_BASE_BRANCH"
+          echo "tree $(git rev-parse 'HEAD^{tree}') on $(git merge-base HEAD "origin/$FC_BASE_BRANCH")"
+          git config --global user.name "$(git log -1 --format=%an)"
+          git config --global user.email "$(git log -1 --format=%ae)"
+          git fetch --quiet --force --tags https://github.com/metasauce/beets-flask || echo "upstream's tags could not be fetched"
+          mkdir -p "$RUNNER_TEMP/fc/res"
+          if [ -n "$FC_BODY" ]; then echo "$FC_BODY" | base64 -d > "$RUNNER_TEMP/fc/pr-body.md"; echo "PR_BODY_FILE=$RUNNER_TEMP/fc/pr-body.md" >> "$GITHUB_ENV"; fi
+          cat > "$RUNNER_TEMP/fc/run.sh" <<'FACTORY_EOF'
+          i=$1
+          r="$RUNNER_TEMP/fc/res"
+          echo "$FC_NAME" | base64 -d > "$r/$i.name"
+          echo "$FC_CMD" | base64 -d > "$RUNNER_TEMP/fc/cmd-$i.sh"
+          echo "$ $(cat "$RUNNER_TEMP/fc/cmd-$i.sh")"
+          s=$(date +%s)
+          bash "$RUNNER_TEMP/fc/cmd-$i.sh" 2>&1 | tee "$r/$i.out"
+          c=${PIPESTATUS[0]}
+          echo "$c" > "$r/$i.code"
+          if [ "$c" -ne 0 ]; then
+            echo "::warning::$(cat "$r/$i.name") failed (exit $c); running it once more"
+            bash "$RUNNER_TEMP/fc/cmd-$i.sh" 2>&1 | tee "$r/$i.rerun.out"
+            echo "${PIPESTATUS[0]}" > "$r/$i.rerun.code"
+          fi
+          echo $(( $(date +%s) - s )) > "$r/$i.seconds"
+          exit 0
+          FACTORY_EOF
+          cat > "$RUNNER_TEMP/fc/setup.sh" <<'FACTORY_EOF'
+          i=$1
+          r="$RUNNER_TEMP/fc/res"
+          echo "$FS_CMD" | base64 -d > "$RUNNER_TEMP/fc/setup-$i.sh"
+          unset FS_CMD
+          bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/fc/setup-$i.sh" 2>&1 | tee "$r/setup-$i.out"
+          c=${PIPESTATUS[0]}
+          echo "$c" > "$r/setup-$i.code"
+          [ "$c" -eq 0 ] || echo "::warning::setup step failed (exit $c)"
+          exit 0
+          FACTORY_EOF
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: package managers
+        run: corepack enable || true
+      - name: "check 1: install"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 185
+        env:
+          FC_NAME: aW5zdGFsbA==
+          FC_CMD: KGNkIGJhY2tlbmQgJiYgdXYgc3luYyAtLWFsbC1leHRyYXMgLS1kZXYpICYmIChjZCBmcm9udGVuZCAmJiBwbnBtIGluc3RhbGwgLS1mcm96ZW4tbG9ja2ZpbGUp
+        run: bash "$RUNNER_TEMP/fc/run.sh" 0
+      - name: results
+        if: always()
+        run: |
+          df -h / || true
+          cd "$RUNNER_TEMP/fc/res" && for f in *.out; do [ -f "$f" ] && tail -c 200000 "$f" > "$f.tail" && mv "$f.tail" "$f"; done; ls -la
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: factory-checks-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fc/res
+          retention-days: 7
